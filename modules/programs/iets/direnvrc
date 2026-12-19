@@ -1,0 +1,90 @@
+# Run classic nix-shell mode without installing a global nix-shell symlink.
+_hm_iets_nix_shell() {
+  (
+    exec -a nix-shell "@iets@" "$@"
+  )
+}
+
+use_nix() {
+  local -A values_to_restore=(
+    ["NIX_BUILD_TOP"]="${NIX_BUILD_TOP:-__UNSET__}"
+    ["NIX_ATTRS_JSON_FILE"]="${NIX_ATTRS_JSON_FILE:-__UNSET__}"
+    ["NIX_ATTRS_SH_FILE"]="${NIX_ATTRS_SH_FILE:-__UNSET__}"
+    ["TMP"]="${TMP:-__UNSET__}"
+    ["TMPDIR"]="${TMPDIR:-__UNSET__}"
+    ["TEMP"]="${TEMP:-__UNSET__}"
+    ["TEMPDIR"]="${TEMPDIR:-__UNSET__}"
+    ["terminfo"]="${terminfo:-__UNSET__}"
+  )
+  local status=0 key value
+
+  direnv_load _hm_iets_nix_shell --show-trace "$@" \
+    --run "$(join_args "$direnv" dump)" || status=$?
+
+  for key in "${!values_to_restore[@]}"; do
+    value="${values_to_restore[$key]}"
+    if [[ $value == __UNSET__ ]]; then
+      unset "$key"
+    else
+      export "$key=$value"
+    fi
+  done
+
+  if [[ $# -eq 0 ]]; then
+    watch_file default.nix shell.nix
+  fi
+
+  return "$status"
+}
+
+use_flake() {
+  local ref="${1:-.}" uri layout root entry entry_path script
+  local status=0
+  local -a paths
+
+  if [[ $# -gt 1 || $ref == -* ]]; then
+    log_error "use flake: expected one local flake reference, got: $*"
+    return 1
+  fi
+  if [[ ! -x "@iets@" ]]; then
+    log_error "use flake: iets executable not found at @iets@"
+    return 1
+  fi
+
+  uri="${ref%#*}"
+  uri="${uri#path:}"
+  case "$uri" in
+    "~") uri="$HOME" ;;
+    "~/"*) uri="$HOME/${uri:2}" ;;
+  esac
+  if [[ ! -f $uri/flake.lock ]]; then
+    log_error "use flake: $uri has no flake.lock (run nix flake lock)"
+    return 1
+  fi
+
+  layout="$(direnv_layout_dir)"
+  root="$layout/iets-env"
+  entry="$layout/iets-entry"
+  mkdir -p "$layout" || return
+  watch_file "$uri/flake.nix" "$uri/flake.lock"
+
+  script="$("@iets@" print-dev-env --builder daemon --gc-root "$root" \
+    --entry-to "$entry" "$ref")" || status=$?
+
+  entry_path=""
+  if [[ -s $entry ]]; then
+    entry_path="$(<"$entry")"
+  fi
+  if [[ -n $entry_path && -e $entry_path ]]; then
+    paths=()
+    mapfile -d '' -t paths < <("@iets@" cache paths "$entry_path" 2>/dev/null)
+    if ((${#paths[@]})); then
+      watch_file "${paths[@]}"
+    fi
+  fi
+
+  if ((status != 0)); then
+    return "$status"
+  fi
+  eval "$script"
+}
